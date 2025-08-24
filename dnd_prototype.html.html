@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Arcane Proto — iPhone</title>
+<style>
+  :root{
+    --ink:#e9eef6; --edge:rgba(255,255,255,.12);
+    --glass:rgba(15,18,24,.7); --panel:rgba(20,24,32,.85);
+    --accent:#79d2ff; --danger:#ff6b7a; --shadow:0 10px 30px rgba(0,0,0,.5);
+  }
+  html,body{margin:0;height:100%;background:radial-gradient(1200px 800px at 50% 60%, #0a0f1a, #05070c 70%); color:var(--ink);
+    font:500 14px/1.35 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,Helvetica,Arial,sans-serif; overflow:hidden; touch-action:none;}
+  #wrap{position:fixed; inset:0; display:grid; grid-template-rows:auto 1fr}
+  header{display:flex; gap:10px; align-items:center; padding:8px 12px; padding-top:calc(env(safe-area-inset-top) + 8px);
+    background:linear-gradient(180deg,rgba(0,0,0,.35),rgba(0,0,0,0)); pointer-events:none; z-index:2}
+  .pill{pointer-events:auto; background:var(--glass); border:1px solid var(--edge); border-radius:999px; padding:8px 10px; box-shadow:var(--shadow); display:flex; gap:12px; align-items:center}
+  .chip{background:rgba(255,255,255,.06); border:1px solid var(--edge); border-radius:999px; padding:4px 8px; font-size:12px}
+  #canvas{display:block; width:100vw; height:100vh}
+  .overlay{position:fixed; inset:0; display:none; place-items:center; background:radial-gradient(60% 60% at 50% 50%,rgba(0,0,0,.55),rgba(0,0,0,.85)); z-index:5}
+  .overlay.open{display:grid}
+  panel{display:grid; gap:10px; width:min(760px,92vw); padding:18px; border-radius:16px; background:var(--panel); border:1px solid var(--edge); box-shadow:var(--shadow); text-align:center}
+  .btn{min-width:120px; padding:10px 14px; border-radius:12px; border:1px solid var(--edge); background:var(--glass); font-weight:700}
+  /* Mobile HUD */
+  .hud{position:fixed; inset:0; pointer-events:none}
+  #joystick{position:absolute; left:16px; bottom:calc(18px + env(safe-area-inset-bottom)); width:164px; height:164px; border-radius:50%;
+    border:1px solid var(--edge); background:rgba(255,255,255,.06); box-shadow:var(--shadow); pointer-events:auto; touch-action:none}
+  #stick{position:absolute; left:50%; top:50%; width:76px; height:76px; transform:translate(-50%,-50%); border-radius:50%;
+    background:rgba(255,255,255,.12); border:1px solid var(--edge)}
+  .buttons{position:absolute; right:16px; bottom:calc(18px + env(safe-area-inset-bottom));
+    display:grid; grid-template-columns:1fr 1fr; gap:10px; pointer-events:auto}
+  .btnHUD{user-select:none; -webkit-user-select:none; -webkit-tap-highlight-color: transparent;
+    min-width:92px; min-height:56px; padding:10px 14px; border-radius:12px; border:1px solid var(--edge); background:var(--glass); color:var(--ink);
+    font-weight:800; text-align:center; box-shadow:var(--shadow)}
+  .btnHUD:active{transform:translateY(1px)}
+  #toast{position:fixed; left:50%; transform:translateX(-50%); bottom:calc(18px + env(safe-area-inset-bottom));
+    display:none; background:var(--glass); border:1px solid var(--edge); padding:10px 14px; border-radius:10px; box-shadow:var(--shadow); z-index:6}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <header>
+    <div class="pill">
+      <span class="chip">HP: <b id="hpVal">10</b></span>
+      <span class="chip">Dash: <b id="dashVal">Ready</b></span>
+      <span class="chip">Time: <b id="timer">00:00</b></span>
+    </div>
+    <div class="pill" style="margin-left:auto"><span>Move = joystick • Dash = button • Pause = button</span></div>
+  </header>
+  <canvas id="canvas"></canvas>
+</div>
+
+<!-- Start -->
+<div id="start" class="overlay open">
+  <panel>
+    <h1>Arcane Prototype — iPhone</h1>
+    <p>Move with the left thumb joystick. Tap <b>Dash</b> for a burst & i-frames. Tap <b>Pause</b> to pause/resume.</p>
+    <div style="display:flex; gap:10px; justify-content:center; flex-wrap:wrap">
+      <button id="btnPlay" class="btn">Play</button>
+      <button id="btnHow"  class="btn">How to Play</button>
+    </div>
+    <small>Tip: Share → <b>Add to Home Screen</b> for full-screen play.</small>
+  </panel>
+</div>
+
+<div id="toast"></div>
+
+<!-- HUD -->
+<div class="hud" aria-hidden="false">
+  <div id="joystick" aria-label="Move"><div id="stick"></div></div>
+  <div class="buttons">
+    <div class="btnHUD" id="btnDash">Dash</div>
+    <div class="btnHUD" id="btnPause">Pause</div>
+  </div>
+</div>
+
+<script>
+(() => {
+  // ===== Utils
+  const TAU=Math.PI*2, clamp=(v,a,b)=>Math.max(a,Math.min(b,v)), lerp=(a,b,t)=>a+(b-a)*t;
+  const dist2=(ax,ay,bx,by)=>{const dx=ax-bx,dy=ay-by;return dx*dx+dy*dy;};
+  const rand={seed:(Date.now()>>>0)^(Math.random()*1e9|0),
+    next(){let t=this.seed+=0x6D2B79F5;t=Math.imul(t^t>>>15,t|1);t^=t+Math.imul(t^t>>>7,t|61);return((t^t>>>14)>>>0)/4294967296;},
+    range(a,b){return a+(b-a)*this.next();}, int(a,b){return (a+(this.next()*(b-a+1)|0));}
+  };
+
+  // ===== World FIRST (avoid TDZ)
+  const TILE=32;
+  const T={FLOOR:0, WALL:1, STAIRS:2};
+  const world={
+    grid:[], w:56, h:36,
+    player:null, enemies:[], parts:[],
+    stairs:null,
+    camX:0, camY:0, paused:false, t:0, time:0,
+    hp:10, hpMax:10
+  };
+
+  // ===== Canvas & UI
+  const canvas=document.getElementById('canvas');
+  const ctx=canvas.getContext('2d',{alpha:false, desynchronized:true});
+  let DPR=Math.max(1,Math.min(2,window.devicePixelRatio||1));
+  function resize(){
+    const w=canvas.clientWidth,h=canvas.clientHeight;
+    canvas.width=w*DPR; canvas.height=h*DPR; ctx.setTransform(DPR,0,0,DPR,0,0);
+    if(world.player){ world.camX=world.player.x - w/2; world.camY=world.player.y - h/2; }
+  }
+  resize(); addEventListener('resize', resize, {passive:true});
+
+  const hpEl=document.getElementById('hpVal'), dashEl=document.getElementById('dashVal'), timerEl=document.getElementById('timer');
+  const startOverlay=document.getElementById('start'); const toast=document.getElementById('toast');
+
+  function say(msg,ms=1200){ toast.textContent=msg; toast.style.display='block'; toast.style.opacity='1';
+    setTimeout(()=>{ toast.style.transition='opacity .35s ease'; toast.style.opacity='0';
+      setTimeout(()=>{ toast.style.display='none'; toast.style.transition=''; },350);
+    },ms);
+  }
+
+  // prevent page gestures while playing
+  ['touchstart','touchmove','touchend','gesturestart'].forEach(ev=>{
+    document.addEventListener(ev, e => {
+      if(e.target.closest('#canvas, #joystick, .buttons, .btnHUD, #start')) e.preventDefault();
+    }, {passive:false});
+  });
+
+  // ===== Touch joystick
+  const joy=document.getElementById('joystick'), stick=document.getElementById('stick');
+  let joyActive=false, joyDX=0, joyDY=0;
+  function joyPos(t){ const r=joy.getBoundingClientRect(); return {x:t.clientX-r.left, y:t.clientY-r.top, w:r.width, h:r.height}; }
+  const JOY_MAX=62;
+  function startJoy(t){ joyActive=true; moveJoy(t); }
+  function moveJoy(t){
+    if(!joyActive) return;
+    const p=joyPos(t), dx=p.x-p.w/2, dy=p.y-p.h/2, len=Math.hypot(dx,dy), cl=Math.min(len,JOY_MAX);
+    const nx=len?dx/len:0, ny=len?dy/len:0;
+    joyDX=(cl/JOY_MAX)*nx; joyDY=(cl/JOY_MAX)*ny;
+    stick.style.transform=`translate(${nx*cl}px, ${ny*cl}px) translate(-50%,-50%)`;
+  }
+  function endJoy(){ joyActive=false; joyDX=0; joyDY=0; stick.style.transform='translate(-50%,-50%)'; }
+  joy.addEventListener('touchstart', e=>startJoy(e.changedTouches[0]), {passive:false});
+  joy.addEventListener('touchmove',  e=>moveJoy(e.changedTouches[0]),  {passive:false});
+  joy.addEventListener('touchend',   e=>endJoy(), {passive:false});
+  // HUD buttons
+  document.getElementById('btnDash').addEventListener('touchstart', e=>{ e.preventDefault(); requestDash(); }, {passive:false});
+  document.getElementById('btnPause').addEventListener('touchstart', e=>{ e.preventDefault(); togglePause(); }, {passive:false});
+
+  // ===== Entities
+  class Entity{ constructor(x,y){ this.x=x; this.y=y; this.vx=0; this.vy=0; this.r=10; this.dead=false; } step(dt){ this.x+=this.vx*dt; this.y+=this.vy*dt; } draw(){} }
+  class Particle extends Entity{
+    constructor(x,y,life,size,color,glow=8){ super(x,y); this.life=life; this.maxLife=life; this.size=size; this.color=color; this.glow=glow; this.r=size; }
+    step(dt){ this.life-=dt; super.step(dt); if(this.life<=0) this.dead=true; }
+    draw(){ const a=clamp(this.life/this.maxLife,0,1); ctx.save(); ctx.globalAlpha=a; ctx.shadowBlur=this.glow; ctx.shadowColor=this.color; ctx.fillStyle=this.color;
+      ctx.beginPath(); ctx.arc(this.x,this.y,this.size,0,TAU); ctx.fill(); ctx.restore(); }
+  }
+  class Enemy extends Entity{
+    constructor(x,y){ super(x,y); this.r=11; this.hp=3; this.speed=58; this.color='#c66'; }
+    step(dt){ const p=world.player; if(!p) return; const dx=p.x-this.x, dy=p.y-this.y; const d=Math.hypot(dx,dy)||1;
+      this.vx=dx/d*this.speed; this.vy=dy/d*this.speed; super.step(dt); this.resolveWalls(); }
+    resolveWalls(){ const tx=(this.x/TILE)|0, ty=(this.y/TILE)|0; if(isWall(tx,ty)){ this.x-=this.vx*0.02; this.y-=this.vy*0.02; } }
+    draw(){ ctx.save(); ctx.fillStyle=this.color; ctx.shadowBlur=6; ctx.shadowColor=this.color; ctx.beginPath(); ctx.arc(this.x,this.y,this.r,0,TAU); ctx.fill(); ctx.restore(); }
+  }
+  class Player extends Entity{
+    constructor(x,y){ super(x,y); this.r=12; this.speed=120; this.dashCD=0; this.dashing=0; this.iFrames=0; }
+    step(dt){
+      // joystick vector
+      let ax=joyDX, ay=joyDY;
+      // normalize
+      if(ax||ay){ const l=Math.hypot(ax,ay)||1; ax/=l; ay/=l; }
+      const speed=this.dashing>0?420:this.speed;
+      this.vx=ax*speed; this.vy=ay*speed; super.step(dt); this.resolveWalls();
+      this.dashing=Math.max(0,this.dashing-dt); this.dashCD=Math.max(0,this.dashCD-dt); this.iFrames=Math.max(0,this.iFrames-dt);
+      dashEl.textContent=this.dashCD>0?`${this.dashCD.toFixed(1)}s`:'Ready';
+    }
+    resolveWalls(){
+      const r=this.r-2; let nx=this.x, ny=this.y;
+      const tx0=((nx-r)/TILE)|0, tx1=((nx+r)/TILE)|0, ty=(ny/TILE)|0;
+      if(isWall(tx0,ty)) nx=(tx0+1)*TILE + r+0.01;
+      if(isWall(tx1,ty)) nx=(tx1)*TILE - r-0.01;
+      const ty0=((ny-r)/TILE)|0, ty1=((ny+r)/TILE)|0, tx=(nx/TILE)|0;
+      if(isWall(tx,ty0)) ny=(ty0+1)*TILE + r+0.01;
+      if(isWall(tx,ty1)) ny=(ty1)*TILE - r-0.01;
+      this.x=nx; this.y=ny;
+    }
+    dash(){ if(this.dashCD>0) return false; this.dashing=.18; this.dashCD=1.2; this.iFrames=.28;
+      for(let i=0;i<12;i++){ const p=new Particle(this.x,this.y,.35,rand.range(1.5,2.5),'#9fd3ff',10); p.vx=rand.range(-160,160); p.vy=rand.range(-160,160); world.parts.push(p);} return true; }
+    hurt(n){ if(this.iFrames>0) return; world.hp=Math.max(0,world.hp-n); this.iFrames=.35; updateHUD(); if(world.hp<=0) defeat(); }
+    draw(){ ctx.save(); const glow=this.iFrames>0?'#fff':'#79d2ff'; ctx.shadowBlur=14; ctx.shadowColor=glow; ctx.fillStyle='#a6d8ff';
+      ctx.beginPath(); ctx.arc(this.x,this.y,this.r,0,TAU); ctx.fill(); ctx.restore(); }
+  }
+  function requestDash(){ if(world.player && world.player.dash()) say('Dash!', 400); }
+
+  // ===== Dungeon
+  function genDungeon(){
+    const w=world.w,h=world.h; const g=new Array(h).fill(0).map(()=>new Array(w).fill(T.WALL));
+    const rooms=[];
+    function carveRoom(x,y,ww,hh){
+      for(let j=0;j<hh;j++) for(let i=0;i<ww;i++){
+        if(x+i>0&&x+i<w-1&&y+j>0&&y+j<h-1) g[y+j][x+i]=T.FLOOR;
+      }
+      rooms.push({x,y,w:ww,h:hh,cx:(x+ww/2|0),cy:(y+hh/2|0)});
+    }
+    for(let k=0;k<16;k++){ const rw=rand.int(5,10), rh=rand.int(5,9), rx=rand.int(1,w-rw-2), ry=rand.int(1,h-rh-2); carveRoom(rx,ry,rw,rh); }
+    rooms.sort((a,b)=>a.cx-b.cx);
+    for(let i=0;i<rooms.length-1;i++){ const a=rooms[i],b=rooms[i+1];
+      for(let x=Math.min(a.cx,b.cx); x<=Math.max(a.cx,b.cx); x++) g[a.cy][x]=T.FLOOR;
+      for(let y=Math.min(a.cy,b.cy); y<=Math.max(a.cy,b.cy); y++) g[y][b.cx]=T.FLOOR;
+    }
+    const start=rooms[0], end=rooms[rooms.length-1]; g[end.cy][end.cx]=T.STAIRS;
+    world.grid=g; return {start,end};
+  }
+  const isWall=(tx,ty)=> (tx<0||ty<0||tx>=world.w||ty>=world.h) ? true : world.grid[ty][tx]===T.WALL;
+
+  // ===== Flow
+  document.getElementById('btnPlay').onclick=()=>{ startOverlay.classList.remove('open'); startGame(); };
+  document.getElementById('btnHow').onclick =()=> say('Move with left joystick. Tap Dash for a burst & i-frames. Tap Pause to pause/resume.');
+
+  function startGame(){
+    world.enemies.length=0; world.parts.length=0; world.hp=world.hpMax; world.t=0; world.time=0; world.paused=false;
+    const {start,end}=genDungeon();
+    world.stairs={x:(end.cx*TILE)+TILE/2, y:(end.cy*TILE)+TILE/2};
+    world.player=new Player((start.cx*TILE)+TILE/2, (start.cy*TILE)+TILE/2);
+    const vw=canvas.width/DPR, vh=canvas.height/DPR; world.camX=world.player.x - vw/2; world.camY=world.player.y - vh/2;
+    for(let i=0;i<20;i++) spawnEnemy();
+    updateHUD(); say('Good luck!',800);
+  }
+  function spawnEnemy(){
+    for(let tries=0; tries<50; tries++){
+      const tx=rand.int(2,world.w-3), ty=rand.int(2,world.h-3);
+      if(world.grid[ty][tx]!==T.FLOOR) continue;
+      const x=tx*TILE+TILE/2, y=ty*TILE+TILE/2;
+      if(!world.player) continue;
+      if(dist2(x,y,world.player.x,world.player.y)>(TILE*10)*(TILE*10)){ world.enemies.push(new Enemy(x,y)); return; }
+    }
+  }
+  function togglePause(){ world.paused=!world.paused; say(world.paused?'Paused':'Resumed',600); }
+  function defeat(){ world.paused=true; say('You were defeated.',1500); startOverlay.classList.add('open'); }
+
+  // ===== Loop
+  let last=performance.now();
+  function loop(t){ const dt=Math.min(.033,(t-last)/1000); last=t; if(!world.paused) step(dt); draw(); requestAnimationFrame(loop); }
+  requestAnimationFrame(loop);
+
+  function step(dt){
+    if(!world.player) return;
+    world.t+=dt; world.time+=dt;
+    world.player.step(dt);
+    for(const e of world.enemies){
+      e.step(dt);
+      const rr=e.r+world.player.r; if(dist2(e.x,e.y,world.player.x,world.player.y)<=rr*rr){ world.player.hurt(1); }
+    }
+    if((world.t % 2.0) < 0.016) spawnEnemy();
+    if(world.stairs && dist2(world.player.x,world.player.y,world.stairs.x,world.stairs.y) <= (world.player.r+14)*(world.player.r+14)){
+      say('Stairs reached! New layout...',900);
+      const {start,end}=genDungeon();
+      world.player.x=(start.cx*TILE)+TILE/2; world.player.y=(start.cy*TILE)+TILE/2;
+      world.stairs={x:(end.cx*TILE)+TILE/2, y:(end.cy*TILE)+TILE/2};
+      world.enemies.length=0; for(let i=0;i<20;i++) spawnEnemy();
+    }
+    world.enemies=world.enemies.filter(e=>!e.dead).slice(-200);
+    world.parts=world.parts.filter(p=>!p.dead).slice(-400);
+    const s=world.time|0, mm=(s/60|0).toString().padStart(2,'0'), ss=(s%60).toString().padStart(2,'0'); timerEl.textContent=`${mm}:${ss}`;
+  }
+
+  function draw(){
+    const w=canvas.width/DPR, h=canvas.height/DPR;
+    ctx.setTransform(DPR,0,0,DPR,0,0);
+    if(!world.grid || world.grid.length===0){ ctx.fillStyle='#0a0f1a'; ctx.fillRect(0,0,w,h); return; }
+    if(world.player){ world.camX=lerp(world.camX, world.player.x - w/2, .15); world.camY=lerp(world.camY, world.player.y - h/2, .15); }
+    ctx.save(); ctx.translate(-world.camX,-world.camY);
+    drawMap();
+    if(world.stairs){ ctx.save(); ctx.shadowBlur=12; ctx.shadowColor='#9ff'; ctx.fillStyle='#aef'; ctx.beginPath(); ctx.arc(world.stairs.x,world.stairs.y,10,0,TAU); ctx.fill(); ctx.restore(); }
+    for(const e of world.enemies) e.draw();
+    if(world.player) world.player.draw();
+    ctx.globalCompositeOperation='lighter'; for(const p of world.parts) p.draw(); ctx.globalCompositeOperation='source-over';
+    ctx.restore();
+  }
+  function drawMap(){
+    const g=world.grid; if(!g||g.length===0) return;
+    const x0=Math.max(0, ((world.camX-40)/TILE)|0), x1=Math.min(world.w-1, ((world.camX+canvas.width/DPR+40)/TILE)|0);
+    const y0=Math.max(0, ((world.camY-40)/TILE)|0), y1=Math.min(world.h-1, ((world.camY+canvas.height/DPR+40)/TILE)|0);
+    for(let y=y0;y<=y1;y++){
+      const row=g[y]; if(!row) continue;
+      for(let x=x0;x<=x1;x++){
+        const t=row[x], px=x*TILE, py=y*TILE;
+        if(t===T.WALL){ ctx.fillStyle='#111722'; ctx.fillRect(px,py,TILE,TILE); ctx.fillStyle='rgba(255,255,255,.05)'; ctx.fillRect(px,py,TILE,6); }
+        else{ ctx.fillStyle=(x+y)%2===0?'#0d1420':'#0c1220'; ctx.fillRect(px,py,TILE,TILE); ctx.fillStyle='rgba(255,255,255,.03)'; ctx.fillRect(px+TILE-2,py+TILE-2,2,2); }
+      }
+    }
+    // vignette
+    const vw=canvas.width/DPR, vh=canvas.height/DPR;
+    const grad=ctx.createRadialGradient(world.camX+vw/2,world.camY+vh/2,Math.min(vw,vh)/2, world.camX+vw/2,world.camY+vh/2,Math.max(vw,vh)*.8);
+    grad.addColorStop(0,'rgba(0,0,0,0)'); grad.addColorStop(1,'rgba(0,0,0,.55)'); ctx.fillStyle=grad; ctx.fillRect(world.camX-100,world.camY-100,vw+200,vh+200);
+  }
+
+  function updateHUD(){ hpEl.textContent=`${world.hp}/${world.hpMax}`; }
+
+  // auto-pause on background
+  addEventListener('blur', ()=>{ world.paused=true; dashEl.textContent='Paused'; });
+})();
+</script>
+</body>
+</html>
